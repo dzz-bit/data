@@ -1,0 +1,731 @@
+代码编译指令：
+source make-grid.sh
+磁盘扩展：
+sudo apt-get install gparted
+结果提交
+OMP_NUM_THREADS=14       
+DAMASK_grid --load tensionX.yaml --geom regrid.vti --material material.yaml --numerics numerics.yaml
+计算的时候直接查看变量演化，在后面添加print
+print'(/,1x,a,e12.4,2x)', 'f_matrix = ', f_matrix  !xyk test
+print'(/,1x,a,e12.4,2x)', 'f_tw = ', sum(dst%f_tw(:,en))  !xyk test
+print'(/,1x,a,e12.4,2x)', 'C = ', C(1,1) 
+
+查看hdf5文件中各个变量的储存、积分点等所有信息
+import h5py
+with h5py.File('30grains80x1x320-46_tensionX_material.hdf5', 'r') as f:
+    def print_shapes(name, obj):
+        if isinstance(obj, h5py.Dataset):
+            print(name, obj.shape)
+    f.visititems(print_shapes)
+
+
+
+把结果转换成vti和material的步骤_____________________________________________________________________
+1.
+生成与模型一样大的vti
+ipython3                                    
+import damask		
+import numpy as np		
+size = np.array([1180,1,317])*1e-6               
+cells = [1180,1,317]                            
+N_grains =1180*317                      
+seeds = damask.seeds.from_random(size,N_grains,cells)            
+grid = damask.GeomGrid.from_Voronoi_tessellation(cells,size,seeds,periodic=True)      
+grid.save(f'{N_grains}grains{cells[0]}x{cells[1]}x{cells[2]}') 
+
+2.
+grid.save_ASCII(f'{N_grains}grains{cells[0]}x{cells[1]}x{cells[2]}')
+
+3.
+生成网格编号阵列
+import numpy as np
+# 总维度
+x_dim, y_dim, z_dim = 1180, 1, 317
+total_points = x_dim * y_dim * z_dim  # = 374060
+# 生成数据
+data = np.arange(total_points)
+# 重塑为 317 行、1180 列（行优先顺序）
+reshaped_data = data.reshape((317, 1180))
+# 保存为 txt，整数格式，空格分隔
+np.savetxt('number_grid_317x1180.txt', reshaped_data, fmt='%d', delimiter=' ')
+print("✅ 已保存为 numbered_grid_317x1180.txt，形状为 (317, 1180)")
+
+4.
+将生成的阵列替换到上一步ASCII文件里面
+
+5.
+g = damask.GeomGrid.load_ASCII('374060grains1180x1x317.txt')
+
+6.
+用替换之后的ASCII文件生成vti
+g.save('regrid.vti')
+_______________________________________________________________________________________________________
+
+
+
+
+---------------------生成几何模型文件------------------------------------------------------------------------------------------------
+ipython3                                    
+import damask		
+import numpy as np		
+size = np.array([1180,1,317])*1e-6               
+cells = [1180,1,317]                            
+N_grains =1180*317                      
+seeds = damask.seeds.from_random(size,N_grains,cells)            
+grid = damask.GeomGrid.from_Voronoi_tessellation(cells,size,seeds,periodic=True)      
+grid.save(f'{N_grains}grains{cells[0]}x{cells[1]}x{cells[2]}')  
+
+
+
+均匀晶几何模型
+ipython3                                    
+import damask		
+import numpy as np
+size = np.array([80e-6,1e-6,320e-6])
+cells = [20,1,80]
+N_seeds = 30
+N_candidates = 30
+distance = 20e-6
+seeds = damask.seeds.from_Poisson_disc(size, N_seeds, N_candidates, distance, periodic=True, rng_seed=None)
+grid = damask.GeomGrid.from_Voronoi_tessellation(cells,size,seeds,periodic=True)
+grid.save(f'{N_seeds}grains{cells[0]}x{cells[1]}x{cells[2]}')
+------------------------------------------------------------------------------------------------------------------------
+
+
+加密或者减少网格数量而不改变种子点位置--------------------------------------------------------------------------
+ipython3                                    
+import damask
+cells = [20,1,20]
+file_name_in  = '100grains100x1x100.vti'
+file_name_out = f'100grains20x1x20.vti'
+grid = damask.GeomGrid.load(file_name_in)
+scaled = grid.scale(cells)
+scaled.save(file_name_out)
+------------------------------------------------------------------------------------------------------------------------
+
+
+import numpy as np
+import damask
+g = damask.GeomGrid(np.zeros([32]*3,int),np.ones(3)*1e-3)
+g.canvas([32,32,16],[0,0,16])
+
+
+
+
+
+-----------------------多晶晶界显示-----------------------------------------------------------------------------------
+import damask
+grid =damask.GeomGrid.load('30grains80x1x320.vti')
+grid = grid.get_grain_boundaries(periodic=False, directions='xyz')
+grid.save(f'30grains80x1x320_boundary')
+---------------------------------------------------------------------------------------------------------------------------
+
+
+-----------------------生成材料文件-------------------------------------------------------------------------------
+ipython3
+import damask
+import numpy as np
+config_material = damask.ConfigMaterial()
+config_material['homogenization']['SX'] = {'N_constituents':1, 'mechanical':{'type':'pass'}}
+config_material['phase']['Aluminum'] = damask.ConfigMaterial.load('/home/yukai/DAMASK-3.0.0-beta/examples/config/phase/mechanical/plastic/dislotwin_IF-steel.yaml')
+O_A = damask.Rotation.from_random(100)
+config_material = config_material.material_add(homogenization='SX',phase='Aluminum',O=O_A)
+config_material.save()
+
+------------------------------------------------------------------------------------------------------------------------
+
+-------------------后处理云图（mises真实应力应变）------------------------------------------------
+ipython3
+import damask
+res = damask.Result('regrid_tensionX_material_numerics.hdf5')
+res.add_stress_Cauchy()
+res.add_strain()
+res.add_equivalent_Mises('sigma')   #算了应力就会有等效应力
+res.add_equivalent_Mises('epsilon_V^0.0(F)')  #等效应变
+res.add_IPF_color([1,0,0])
+res.add_IPF_color([0,1,0])
+res.add_IPF_color([0,0,1])
+res.export_VTK()
+
+import damask
+res = damask.Result('30grains20x1x80_tensionX_material.hdf5') 
+res.add_stress_Cauchy() 
+res.add_strain()
+res.add_equivalent_Mises('sigma')
+res.add_equivalent_Mises('epsilon_V^0.0(F)')
+res.export_VTK()
+
+import damask
+r = damask.Result('30grains20x1x80_tensionX_material.hdf5') 
+r.add_strain()
+r.add_equivalent_Mises('epsilon_V^0.0(F)')  #等效应变
+
+
+import damask
+r = damask.Result('30grains20x1x80_tensionX_material.hdf5') 
+r.export_VTK()
+
+
+r.add_stress_Cauchy() 
+r.add_strain()
+r.add_equivalent_Mises('sigma')
+r.add_equivalent_Mises('epsilon_V^0.0(F)')
+
+
+ipython3
+import damask
+r = damask.Result(f'30grains80x1x320-38_tensionX_material.hdf5').view_less(increments=0)
+res.add_stress_Cauchy()
+res.add_strain()
+res.add_equivalent_Mises('sigma')   #算了应力就会有等效应力
+res.add_equivalent_Mises('epsilon_V^0.0(F)')  #等效应变
+res.add_IPF_color([1,0,0])
+res.add_IPF_color([0,1,0])
+res.add_IPF_color([0,0,1])
+res.export_VTK()
+------------------------------------------------------------------------------------------------------------------------
+
+
+-------------------x真实应力应变------------------------------------------------
+ipython3
+import damask
+import numpy as np
+res = damask.Result('30grains80x1x320-47_tensionX_material.hdf5')
+res.add_stress_Cauchy()
+res.add_strain()
+P_avg_1 = np.array([np.average(eps,0) for eps in res.get('sigma').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('epsilon_V^0.0(F)').values()])
+stress = P_avg_1[:,0,0]/1e6
+strain = (F_avg_1[:,0,0])*100
+x=np.array(strain)
+y=np.array(stress)
+z=np. array(list(zip(x,y)))
+np.savetxt('stress-strain-true-1.txt', z, fmt="%.5e", delimiter=" ")
+------------------------------------------------------------------------------------------------------------------------
+
+
+-------------------z真实应力应变------------------------------------------------
+ipython3
+import damask
+import numpy as np
+res = damask.Result('30grains80x1x320-47_tensionX_material.hdf5')
+res.add_stress_Cauchy()
+res.add_strain()
+P_avg_1 = np.array([np.average(eps,0) for eps in res.get('sigma').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('epsilon_V^0.0(F)').values()])
+stress = P_avg_1[:,2,2]/1e6
+strain = (F_avg_1[:,2,2])*100
+x=np.array(strain)
+y=np.array(stress)
+z=np. array(list(zip(x,y)))
+np.savetxt('stress-strain-true-1.txt', z, fmt="%.5e", delimiter=" ")
+------------------------------------------------------------------------------------------------------------------------
+
+-------------------x工程应力应变------------------------------------------------
+ipython3
+import damask
+import numpy as np
+res = damask.Result('30grains80x1x320-47_tensionX_material.hdf5')
+P_avg_1 = np.array([np.average(eps,0) for eps in res.get('P').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('F').values()])
+stress = P_avg_1[:,0,0]/1e6
+strain = (F_avg_1[:,0,0]-1)*100
+x=np.array(strain)
+y=np.array(stress)
+z=np. array(list(zip(x,y)))
+np.savetxt('stress-strain-engineering.txt', z, fmt="%.5e", delimiter=" ")
+------------------------------------------------------------------------------------------------------------------------
+
+提取y工程应力应变
+ipython
+import damask
+import numpy as np
+res = damask.Result('Polycystal_1_10x10x10_tensionX.hdf5')
+P_avg_1 = np.array([np.average(eps,0) for eps in res.get('P').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('F').values()])
+stress = P_avg_1[:,1,1]/1e6
+strain = (F_avg_1[:,1,1]-1)*100
+x=np.array(strain)
+y=np.array(stress)
+z=np. array(list(zip(x,y)))
+np.savetxt('stress-strain-engineering.txt', z, fmt="%.5e", delimiter=" ") 
+     
+提取z工程应力应变
+ipython
+import damask
+import numpy as np
+res = damask.Result('30grains80x1x320-24_tensionX_material.hdf5')
+P_avg_1 = np.array([np.average(eps,0) for eps in res.get('P').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('F').values()])
+stress = P_avg_1[:,2,2]/1e6
+strain = (F_avg_1[:,2,2]-1)*100
+x=np.array(strain)
+y=np.array(stress)
+z=np. array(list(zip(x,y)))
+np.savetxt('stress-strain-engineering.txt', z, fmt="%.5e", delimiter=" ") 
+
+提取xz工程应力应变
+ipython
+import damask
+import numpy as np
+res = damask.Result('30grains80x1x320-47_tensionX_material.hdf5')
+P_avg_1 = np.array([np.average(eps,0) for eps in res.get('P').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('F').values()])
+stress = P_avg_1[:,2,0]/1e6
+strain = (F_avg_1[:,2,0])*100
+x=np.array(strain)
+y=np.array(stress)
+z=np. array(list(zip(x,y)))
+np.savetxt('stress-strain-engineering.txt', z, fmt="%.5e", delimiter=" ") 
+
+提取zx工程应力应变
+ipython
+import damask
+import numpy as np
+res = damask.Result('30grains80x1x320-47_tensionX_material.hdf5')
+P_avg_1 = np.array([np.average(eps,0) for eps in res.get('P').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('F').values()])
+stress = P_avg_1[:,0,2]/1e6
+strain = (F_avg_1[:,0,2])*100
+x=np.array(strain)
+y=np.array(stress)
+z=np. array(list(zip(x,y)))
+np.savetxt('stress-strain-engineering.txt', z, fmt="%.5e", delimiter=" ") 
+
+
+-------------------x工程应力应变------------------------------------------------
+ipython3
+import damask
+import numpy as np
+res = damask.Result('100grains100x1x100_tensionX_material_numerics.hdf5')
+P_avg_1 = np.array([np.average(eps,0) for eps in res.get('P').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('F').values()])
+stress = P_avg_1[:,0,0]/1e6
+strain = (F_avg_1[:,0,0]-1)*100
+x=np.array(strain)
+y=np.array(stress)
+z=np. array(list(zip(x,y)))
+np.savetxt('stress-strain-engineering.txt', z, fmt="%.5e", delimiter=" ")
+------------------------------------------------------------------------------------------------------------------------
+
+f_tw_________________________________________________________________________
+ipython3
+import damask
+import numpy as np
+res = damask.Result('100grains100x1x100_tensionX_material_numerics.hdf5')
+res.add_strain()
+res.add_calculation('np.sum(#f_tw#,axis=1)','f_tw_tota',
+                   '1/m²','total dislocation density')
+f_tw_1=np.array([np.average(eps,0) for eps in res.get('f_tw_tota').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('epsilon_V^0.0(F)').values()])
+strain = (F_avg_1[:,0,0])*(1)
+x=np.array(strain)
+y=(f_tw_1)
+z=np. array(list(zip(x,y)))
+np.savetxt('f_tw-strain.txt', z, fmt="%.6e", delimiter=" ")
+
+
+f_tw_total_________________________________________________________________________
+ipython3
+import damask
+import numpy as np
+res = damask.Result('30grains10x1x40_tensionX_material_numerics.hdf5')
+res.add_strain()
+res.add_calculation('np.sum(#f_tw_total#,axis=1)','f_tw_total1',
+                   '1/m²','total dislocation density')
+f_tw_total_1=np.array([np.average(eps,0) for eps in res.get('f_tw_total1').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('epsilon_V^0.0(F)').values()])
+strain = (F_avg_1[:,0,0])*(1)
+x=np.array(strain)
+y=(f_tw_total_1)
+z=np. array(list(zip(x,y)))
+np.savetxt('f_tw_total-strain.txt', z, fmt="%.6e", delimiter=" ")
+
+f_tr_________________________________________________________________________
+ipython3
+import damask
+import numpy as np
+res = damask.Result('20grains20x80x1_tensionX_material_numerics.hdf5')
+res.add_strain()
+res.add_calculation('np.sum(#f_tr#,axis=1)','f_tr_total',
+                   '1/m²','total dislocation density')
+f_tr_1=np.array([np.average(eps,0) for eps in res.get('f_tr_total').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('epsilon_V^0.0(F)').values()])
+strain = (F_avg_1[:,0,0])*(1)
+x=np.array(strain)
+y=(f_tr_1)
+z=np. array(list(zip(x,y)))
+np.savetxt('f_tr-strain.txt', z, fmt="%.6e", delimiter=" ")
+
+
+------------------------极图反极图-----------------------------------------------------------------------------------------
+mtex画极图反极图
+在虚拟机里面执行ipython3 material-euler-wjh.py文件代码提取DAMASK建模的材料文件四元素转换为欧拉角
+执行ipython3 creat-zhigou-material.py生成特定织构的欧拉角并生成材料文件
+将得到的文件放在路径D:\mtex-5.3.1\data\orientation下
+执行matlab脚本即可绘制极图反极图
+--------------------------------------------------------------------------------------------------------------------
+
+
+
+
+---------------------------------------欧拉角四元数相互转换------------------------------------------------------------------------------
+damask.Orientation.from_Euler_angles(phi= ([a,b,c]),degrees=True,lattice='cF').as_quaternion()
+damask.Orientation.from_quaternion(q=[a,b,c,d],degrees=True,lattice='cF').as_Euler_angles()*180/np.pi
+--------------------------------------------------------------------------------------------------------------------
+
+------------------------提取某个增量步的欧拉角--------------------------------------------------------------------
+提取某个增量步的欧拉角，注意这个步数是按输出频率设置之后排的，不是实际的增量步，
+ipython3
+import damask
+import numpy as np
+res = damask.Result('30grains80x1x320-37_tensionX_material.hdf5')
+O = np.array([eps for eps in res.get('O').values()])
+E = damask.Orientation.from_quaternion(q=O,degrees=True,lattice='cF').as_Euler_angles()*180/np.pi
+O.shape
+E_last = E[1,:,:]
+np.savetxt('E-37.txt', E_last, fmt="%.6e", delimiter=" ")
+
+输入res = damask.Result('20grains16x16x16-2_tensionX_material.hdf5')之后输入res查看结果文件的变量增量步等大致情况
+输入O = np.array([eps for eps in res.get('O').values()])之后输入O查看所有四元数，
+输入O.shape查看增量步个数、单元数、数量个数
+-------------------------------------------------------------------------------------------------------------------------
+
+提取单个晶粒取向______________________________________________________________________________________________
+ipython3
+import damask
+import numpy as np
+res = damask.Result('30grains80x1x320-46_tensionX_material.hdf5')
+grid   = damask.GeomGrid.load('30grains80x1x320-46.vti')
+grains = 18
+points = grid.material.flatten(order='F')==grains
+O = np.array([eps for eps in res.get('O').values()])
+E = damask.Orientation.from_quaternion(q=O,degrees=True,lattice='cF').as_Euler_angles()*180/np.pi
+O.shape
+E_last = E[4,points,:]
+np.savetxt('E-46-18.txt', E_last, fmt="%.6e", delimiter=" ")
+______________________________________________________________________________________________
+
+提取某个晶粒某个增量步的KAM值
+______________________________________________________________________________________________
+ipython3
+import damask
+import numpy as np
+res = damask.Result('30grains80x1x320-7_tensionX_material_with_KAM.hdf5')
+grid   = damask.GeomGrid.load('30grains80x1x320-7.vti')
+grains = 10
+points = grid.material.flatten(order='F')==grains
+KAM = np.array([eps for eps in res.get('KAM').values()])
+KAM_last = KAM[4,points]
+np.savetxt('KAM-7-10.txt', KAM_last, fmt="%.6e", delimiter=" ")
+______________________________________________________________________________________________
+定义初始温度(不存在热力耦合)
+初始温度修改要在phase_thermal.f90中第331行
+然后重新编译才能生效。(计算时打开dislotwin代码中 write(6,*) 'T=',T查看是否生效)
+代码编译指令：
+cd DAMASK
+source make-grid.sh
+磁盘扩展：
+sudo apt-get install gparted
+
+damage.shape    查看维度
+res                      查看输出变量有哪些
+
+sudo sh -c 'echo 1 > /proc/sys/vm/drop_caches' 
+free -m
+
+生成几何模型文件：
+ipython                                    
+import damask		
+import numpy as np		
+size = np.ones(3)*50e-6                
+cells = [50,50,1]                            
+N_grains =50                              
+seeds = damask.seeds.from_random(size,N_grains,cells)            
+grid = damask.Grid.from_Voronoi_tessellation(cells,size,seeds,periodic=True)      
+grid.save(f'{N_grains}grains{cells[0]}x{cells[1]}x{cells[2]}')            
+-----------------------边界条件----------------------------------
+grid =damask.GeomGrid.load('100grains60x60x1.vti')
+grid = grid.get_grain_boundaries(periodic=False, directions='xyz')
+grid.save(f'100grains60x60x1_boundary')
+-----------------------------------------
+-----------------------结果提交----------------------------------
+OMP_NUM_THREADS=16        
+DAMASK_grid --load tensionX.yaml --geom 100grains60x60x1.vti --material material.yaml --numerics numerics.yaml
+
+#-----------------------结果后处理----------------------------------
+ipython3
+import damask
+import numpy as np
+res = damask.Result('30grains80x1x320-10_tensionX_material.hdf5') 
+res.add_stress_Cauchy() 
+res.add_strain()
+res.add_equivalent_Mises('sigma')
+res.add_equivalent_Mises('epsilon_V^0.0(F)')
+P_avg_1 = np.array([np.average(eps,0) for eps in res.get('P').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('F').values()])
+y = P_avg_1[:,0,0]/1e6
+x = (F_avg_1[:,0,0]-1)*100
+z=np.array(list(zip(x,y)))
+np.savetxt('stress-strain.txt', z, fmt="%.6e", delimiter=" ")
+
+
+res_inc = res.view(increments=res.increments_in_range(0.0,998.0))   /提取res中前998个时间增量下的输出文件作为新的输出文件库
+res_inc.export_VTK()   /输出新库的可视化.vti的结果（自定义好的）文件
+
+res.export_VTK()      /导出可视化.vti的结果（自定义好的）文件
+
+————————————————————————————————
+import numpy as np
+import damask
+
+# 定义网格的物理尺寸（以米为单位）
+size = np.array([10e-6, 10e-6, 0.1e-6])
+
+# 定义晶粒数量
+N_grains = 50
+
+# 定义四个不同的网格单元数
+cells_1 = [20, 20, 1]
+cells_2 = [40, 40, 2]
+cells_3 = [80, 80, 4]
+cells_4 = [160, 160, 8]
+
+# 生成随机种子点
+seeds = damask.seeds.from_random(size, N_grains, cells_1)
+
+# 使用不同的网格单元数生成四个Voronoi网格
+grid_1 = damask.GeomGrid.from_Voronoi_tessellation(cells_1, size, seeds, periodic=False)
+grid_1.save(f'{N_grains}grains_{cells_1[0]}x{cells_1[1]}x{cells_1[2]}')
+
+grid_2 = damask.GeomGrid.from_Voronoi_tessellation(cells_2, size, seeds, periodic=False)
+grid_2.save(f'{N_grains}grains_{cells_2[0]}x{cells_2[1]}x{cells_2[2]}')
+
+grid_3 = damask.GeomGrid.from_Voronoi_tessellation(cells_3, size, seeds, periodic=False)
+grid_3.save(f'{N_grains}grains_{cells_3[0]}x{cells_3[1]}x{cells_3[2]}')
+
+grid_4 = damask.GeomGrid.from_Voronoi_tessellation(cells_4, size, seeds, periodic=False)
+grid_4.save(f'{N_grains}grains_{cells_4[0]}x{cells_4[1]}x{cells_4[2]}')
+
+————————————————————————————————
+grid_file = '1-6.vti'
+grid   = damask.GeomGrid.load(grid_file)           #把vti文件保存为grid
+grid.save_ASCII(f'G')
+#-----------------------生成材料文件----------------------------------
+ipython
+import damask
+import numpy as np
+config_material = damask.ConfigMaterial()
+config_material['homogenization']['homo'] = {'N_constituents':1, 'mechanical':{'type':'pass'}}
+config_material['phase']['Aluminum'] = damask.ConfigMaterial.load('/home/xyk/DAMASK/damask-3.0.0-alpha6/examples/config/phase/mechanical/plastic/nonlocal_Al.yaml')
+O_A = damask.Rotation.from_random(50)
+config_material = config_material.material_add(homogenization='homo',phase='Aluminum',O=O_A)
+config_material.save()
+根据种子点damask建模————————————————————————————————
+ipython                
+import damask     
+import numpy as np
+a = np.loadtxt('coo1')
+a = a*1e-6
+b = a.shape
+c = b[0]
+d = np.zeros(c)
+seeds = np.insert(a,2,d,axis=1)
+size = np.array([16e-6,38e-6,1e-6])
+cells = [16,38,1]
+grid = damask.Grid.from_Voronoi_tessellation(cells,size,seeds,periodic = False)
+grid.save(f'16*38*1')
+应力应变曲线——————————————————————————
+ipython3                
+import damask   
+import numpy as np     
+res = damask.Result('100grains100x100x1_tensionX_material_numerics.hdf5') 
+P_avg_1 = np.array([np.average(eps,0) for eps in res.get('P').values()])
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('F').values()])
+y = P_avg_1[:,0,0]/1e6
+x = (F_avg_1[:,0,0]-1)*100
+z=np.array(list(zip(x,y)))
+np.savetxt('stress-strain.txt', z, fmt="%.6e", delimiter=" ")
+ 
+蠕变应变————————————————————————————
+ipython3
+import damask
+import numpy as np
+res = damask.Result('100grains60x60x1_tensionX_material_numerics.hdf5')
+res.add_strain()                    
+res.add_equivalent_Mises('epsilon_V^0.0(F)')       
+F_avg_1 = np.array([np.average(eps,0) for eps in res.get('F').values()])
+x = (F_avg_1[:,0,0]-1)*100
+np.savetxt('creep strain.txt', x, fmt="%.6e", delimiter=" ")
+
+总单极位错密度_________________________________________________________________________
+ipython3
+import damask
+import numpy as np
+res = damask.Result('30grains50x0x50_tensionX_material_numerics.hdf5')
+res.add_calculation('np.sum(#damage#,axis=1)','rho_mob_total',
+                   '1',total  mobile dislocation density')
+rho_mob_1=np.array([np.average(eps,0) for eps in res.get('rho_mob_total').values()])
+x = (rho_mob_1)
+np.savetxt('pm.txt', x, fmt="%.6e", delimiter=" ")
+总位错偶极子密度————————————————————————————————
+ipython3
+import damask
+import numpy as np
+res = damask.Result('100grains100x100x1_tensionX_material_numerics.hdf5')
+res.add_calculation('np.sum(#rho_dip#,axis=1)','rho_dip_total',
+                   '1/m²','total dislocation dipole density')
+rho_dip_1=np.array([np.average(eps,0) for eps in res.get('rho_dip_total').values()])
+x = (rho_dip_1)
+np.savetxt('pd.txt', x, fmt="%.6e", delimiter=" ")
+多相应力应变曲线提取——————————————
+ipython3
+import damask
+import numpy as np
+res = damask.Result('100grains100x100x1_tensionX_material_numerics.hdf5')
+res.add_stress_Cauchy()       
+res.add_strain()                  
+res.add_equivalent_Mises('sigma')      
+res.add_equivalent_Mises('epsilon_V^0.0(F)')   
+P_avg_1 = np.array([np.average(np.concatenate((eps['Aluminum'],eps['B2']),axis=0),0) for eps in res.get('P').values()])
+F_avg_1 = np.array([np.average(np.concatenate((eps['Aluminum'],eps['B2']),axis=0),0) for eps in res.get('F').values()])
+y = P_avg_1[:,0,0]/1e6
+x = (F_avg_1[:,0,0]-1)*100
+z=np.array(list(zip(x,y)))
+np.savetxt('stress-strain.txt', z, fmt="%.6e", delimiter=" ")
+res.export_VTK() 
+
+
+      def count(a,b):
+        num=0
+        for i in a:
+         if i > 0.0:
+           num=num+1
+        percent = num/len(a)
+        return percent 
+      percent = np.array([count(eps,1) for eps in res.get('damage').values()])
+      percent
+      np.savetxt("damage ratio.txt", percent, fmt='%.6f')
+————————————————————————————————————r-climb平均
+res.add_calculation('np.average(#r_climb#,axis=1)', 'r_climb-total', '1', '1')
+r_climb_1=np.array([np.average(eps,0) for eps in res.get('r_climb-total').values()])
+x = (r_climb_1)
+np.savetxt('r_climb.txt', x, fmt="%.6e", delimiter=" ")
+————————————————————————————————————test
+test_1=np.array([np.average(eps,0) for eps in res.get('test_1').values()])
+x = (test_1)
+np.savetxt('test_sl.txt', x, fmt="%.6e", delimiter=" ")
+
+__________________________________________________________________________________damage factor
+damage=np.array([np.average(eps,0) for eps in res.get('damage').values()])
+x = (damage)
+np.savetxt('damage factor.txt', x, fmt="%.6e", delimiter=" ")
+
+__________________________________________________________________________________gamma_total
+gammatotal=np.array([np.average(eps,0) for eps in res.get('gamma_sl_total').values()])
+x = (gammatotal)
+np.savetxt('gamma_total.txt', x, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________rho_total
+rho_total=np.array([np.average(eps,0) for eps in res.get('rho_total').values()])
+x = (rho_total)
+np.savetxt('rho_total.txt', x, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________rho_mob_total
+rho_mob_total=np.array([np.average(eps,0) for eps in res.get('rho_mob_total').values()])
+x = (rho_mob_total)
+np.savetxt('rho_mob_total.txt', x, fmt="%.6e", delimiter=" ")
+
+__________________________________________________________________________________rho_dip_total
+rho_dip_total=np.array([np.average(eps,0) for eps in res.get('rho_dip_total').values()])
+x = (rho_dip_total)
+np.savetxt('rho_dip_total.txt', x, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________gamma_sl
+gamma_sl_1=np.array([np.average(eps,0) for eps in res.get('gamma_sl').values()])
+x = (gamma_sl_1)
+np.savetxt('gamma_sl-2.txt', x, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________abs（tau_D）
+tau_D_1=np.array([np.average(eps,0) for eps in res.get('tau_D').values()])
+x = (tau_D_1)
+np.savetxt('tau_D.txt', x, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________tau_D max
+res.add_calculation('np.max(#tau_D#,axis=1)','tau_max', 'MPa', 'the max value of tau')
+tau_max _1=np.array([np.average(eps,0) for eps in res.get('tau_max ').values()])
+tau_max = res.get('tau_max')
+np.savetxt('tau_max.txt', tau_max, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________tau_back_abs
+res.add_calculation('np.average(np.abs(#tau_back#), axis=1)', 'tau_back_abs-average', '1', '1')
+tau_back_1=np.array([np.average(eps,0) for eps in res.get('tau_back_abs-average').values()])
+x = (tau_back_1)
+np.savetxt('tau_back_abs.txt', x, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________tau_back
+res.add_calculation('np.average((#tau_back#), axis=1)', 'tau_back-average', '1', '1')
+tau_back_1=np.array([np.average(eps,0) for eps in res.get('tau_back-average').values()])
+x = (tau_back_1)
+np.savetxt('tau_back.txt', x, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________w_lath
+res.add_calculation('np.average(#w_lath#,axis=1)', 'w_lath-average', '1', '1')
+w_lath_1=np.array([np.average(eps,0) for eps in res.get('w_lath-average').values()])
+x = (w_lath_1/1e-6)
+np.savetxt('w_lath.txt', x, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________tau_pass
+res.add_calculation('np.average(#tau_pass#,axis=1)', 'tau_pass-average', '1', '1')
+tau_pass_1=np.array([np.average(eps,0) for eps in res.get('tau_pass-average').values()])
+x = (tau_pass_1)
+np.savetxt('tau_pass.txt', x, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________tau_lath
+res.add_calculation('np.average(#tau_lath#,axis=1)', 'tau_l-average', '1', '1')
+tau_l_1=np.array([np.average(eps,0) for eps in res.get('tau_l-average').values()])
+x = (tau_l_1)
+np.savetxt('tau_l.txt', x, fmt="%.6e", delimiter=" ")
+__________________________________________________________________________________Theta
+res.add_calculation('np.average(#Theta#,axis=1)', 'Theta-average', '1', '1')
+Theta_1=np.array([np.average(eps,0) for eps in res.get('Theta-average').values()])
+x = (Theta_1)
+np.savetxt('Theta.txt', x, fmt="%.6e", delimiter=" ")
+
+res.add_calculation('np.sum(#r_climb#,axis=1)', 'r_climb-total-1', '1', '1')
+r_climb_1=np.array([np.average(eps,0) for eps in res.get('r_climb-total-1').values()])
+x = (r_climb_1)
+np.savetxt('r_climb-1.txt', x, fmt="%.6e", delimiter=" ")
+--------------------------------------------------------------------------------------------------------------------------------
+
+提取单个晶粒取向
+ipython
+import damask
+import numpy as np
+
+result_file = 'Ni_tensionX.hdf5'
+res = damask.Result(result_file)
+grid_file = 'Ni.vti'
+grid   = damask.Grid.load(grid_file)
+
+grains = 0
+points = grid.material.flatten(order='F')==grains
+O = np.array([eps for eps in res.get('O').values()])
+(O.shape)
+O_11 = O[:,points,:]
+
+O_11 =O[0,points,:]
+np.savetxt('Orientation.txt', O_11, fmt="%.5e", delimiter=" ")
+
+转变为欧拉角
+damask.Orientation.from_quaternion(q=O_11,degrees=True,lattice='cF').as_Euler_angles()*180/np.pi
+Q=damask.Orientation.from_quaternion(q=O_11,degrees=True,lattice='cF').as_Euler_angles()*180/np.pi
+np.savetxt('0.txt', Q, fmt="%.5e", delimiter=" ")
+
+mtex绘制反极图
+cs = crystalSymmetry('cubic');  % FCC 结构 m-3m
+% ori = orientation.rand(cs,1000)
+% cs = crystalSymmetry('6/mmm');% HCP 结构 m-3m
+
+fname = fullfile(mtexDataPath,'trl','110');
+ori = orientation.load(fname,'columnNames',{'phi1','Phi','phi2'},cs)
+
+% plotPDF(ori,Miller({1,0,-1,0},{0,0,0,1},{1,1,-2,0},ori.CS),'contourf')
+% plotPDF(odf,Miller({1,0,0},{1,1,0},{1,1,1},ori.CS))
+% plotPDF(ori,Miller({1,0,0},{1,1,0},{1,1,1},ori.CS),'contourf')
+
+plotIPDF(ori,[vector3d.X,vector3d.Y,vector3d.Z],'contourf')
+
+CLim(gcm,'equal');
+mtexColorbar % add a single colorbar
+---------------------------------------------------------------------------------------------------------------------------
